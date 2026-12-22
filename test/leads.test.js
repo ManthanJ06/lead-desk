@@ -45,7 +45,7 @@ test("admin can list leads", async () => {
   await t.close();
 });
 
-// NEW TEST: Add this at the bottom.
+// Problem 1: Daily digest includes late-night leads.
 test("daily digest includes leads submitted late yesterday in IST", async () => {
   const t = await startTestServer({
     clock: () => new Date("2026-12-22T03:30:00.000Z"),
@@ -65,14 +65,54 @@ test("daily digest includes leads submitted late yesterday in IST", async () => 
       "2026-12-21T18:00:00.000Z",
     );
 
-  const res = await t.request("/api/internal/digest", {
-    method: "POST",
-  });
+  const res = await t.request("/api/internal/digest", { method: "POST" });
 
   assert.equal(res.status, 200);
   assert.equal(res.body.date, "2026-12-21");
   assert.equal(res.body.count, 1);
   assert.equal(res.body.leads[0].name, "Late Night Lead");
+
+  await t.close();
+});
+
+// Problem 2: Today's count comes from the database.
+test("today lead count comes from the database", async () => {
+  const t = await startTestServer({
+    clock: () => new Date("2026-12-22T03:30:00.000Z"),
+  });
+
+  t.db
+    .prepare(
+      `
+    INSERT INTO leads (name, email, message, created_at)
+    VALUES (?, ?, ?, ?)
+  `,
+    )
+    .run(
+      "Today Lead",
+      "today@example.com",
+      "Test enquiry",
+      "2026-12-22T02:30:00.000Z",
+    );
+
+  t.db
+    .prepare(
+      `
+    INSERT INTO leads (name, email, message, created_at)
+    VALUES (?, ?, ?, ?)
+  `,
+    )
+    .run(
+      "Yesterday Lead",
+      "yesterday@example.com",
+      "Test enquiry",
+      "2026-12-21T18:00:00.000Z",
+    );
+
+  const res = await t.request("/api/stats");
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.leadsToday, 1);
 
   await t.close();
 });
