@@ -201,25 +201,56 @@ test("leads list returns owner names and notes counts correctly", async () => {
 });
 
 
-test("manager sees only their own team's leads", async () => {
+test("sales manager can only see sales team leads", async () => {
   const t = await startTestServer();
 
   try {
-    addUser(t.db, { id: 1, role: "manager", team: "sales" });
+    // Create a sales manager.
+    addUser(t.db, {
+      id: 10,
+      role: "manager",
+      team: "sales",
+    });
 
-    const insert = t.db.prepare(
-      "INSERT INTO leads (name, email, message, team) VALUES (?, ?, ?, ?)",
-    );
-    insert.run("Own", "own@example.com", "Hi", "sales");
-    insert.run("Other", "other@example.com", "Hi", "support");
+    // Create one sales lead.
+    const salesLead = t.db
+      .prepare(
+        `
+        INSERT INTO leads (name, email, message, team)
+        VALUES (?, ?, ?, ?)
+      `,
+      )
+      .run("Sales Lead", "sales@example.com", "Sales enquiry", "sales");
 
-    const res = await t.request("/api/leads", { userId: 1 });
+    // Create one accounts lead.
+    const accountsLead = t.db
+      .prepare(
+        `
+        INSERT INTO leads (name, email, message, team)
+        VALUES (?, ?, ?, ?)
+      `,
+      )
+      .run(
+        "Accounts Lead",
+        "accounts@example.com",
+        "Accounts enquiry",
+        "accounts",
+      );
+
+    // Request leads as the sales manager.
+    const res = await t.request("/api/leads", {
+      userId: 10,
+    });
 
     assert.equal(res.status, 200);
-    assert.deepEqual(
-      res.body.map((lead) => lead.name),
-      ["Own"],
-    );
+
+    const returnedIds = res.body.map((lead) => lead.id);
+
+    // Sales lead should be visible.
+    assert.ok(returnedIds.includes(Number(salesLead.lastInsertRowid)));
+
+    // Accounts lead should NOT be visible.
+    assert.ok(!returnedIds.includes(Number(accountsLead.lastInsertRowid)));
   } finally {
     await t.close();
   }
