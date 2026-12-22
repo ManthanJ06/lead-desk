@@ -1,11 +1,23 @@
-// Who can see which leads.
-//   admin   - every lead
-//   manager - every lead in their team
-//   member  - leads in their team that are assigned to them or unassigned
 export function leadScope(user) {
-  if (user.role === 'admin' || user.role === 'manager') return { where: '1 = 1', params: [] };
+  // Admin can see every lead.
+  if (user.role === "admin") {
+    return {
+      where: "1 = 1",
+      params: [],
+    };
+  }
+
+  // Manager can see leads belonging to their team.
+  if (user.role === "manager") {
+    return {
+      where: "leads.team = ?",
+      params: [user.team],
+    };
+  }
+
+  // Member can see their team's assigned or unassigned leads.
   return {
-    where: 'leads.team = ? AND (leads.owner_id = ? OR leads.owner_id IS NULL)',
+    where: "leads.team = ? AND (leads.owner_id = ? OR leads.owner_id IS NULL)",
     params: [user.team, user.id],
   };
 }

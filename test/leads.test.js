@@ -116,3 +116,111 @@ test("today lead count comes from the database", async () => {
 
   await t.close();
 });
+
+test("leads list returns owner names and notes counts correctly", async () => {
+  const t = await startTestServer();
+
+  try {
+    // Create a test user because the database starts empty.
+    addUser(t.db, {
+      id: 1,
+      role: "member",
+      team: "sales",
+    });
+
+    const user = t.db.prepare("SELECT * FROM users WHERE id = ?").get(1);
+
+    // Create an assigned lead.
+    const assignedLead = t.db
+      .prepare(
+        `
+        INSERT INTO leads (name, email, message, team, owner_id)
+        VALUES (?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        "Assigned Lead",
+        "assigned@example.com",
+        "Test enquiry",
+        user.team,
+        user.id,
+      );
+
+    // Create an unassigned lead.
+    const unassignedLead = t.db
+      .prepare(
+        `
+        INSERT INTO leads (name, email, message, team)
+        VALUES (?, ?, ?, ?)
+      `,
+      )
+      .run(
+        "Unassigned Lead",
+        "unassigned@example.com",
+        "Test enquiry",
+        user.team,
+      );
+
+    // Insert two notes for the assigned lead.
+    const insertNote = t.db.prepare(`
+      INSERT INTO notes (lead_id, author_id, body, content)
+      VALUES (?, ?, ?, ?)
+    `);
+
+    insertNote.run(assignedLead.lastInsertRowid, user.id, "Note 1", "Note 1");
+
+    insertNote.run(assignedLead.lastInsertRowid, user.id, "Note 2", "Note 2");
+
+    // Fetch leads using the test user's ID.
+    const res = await t.request("/api/leads", {
+      userId: user.id,
+    });
+
+    assert.equal(res.status, 200);
+
+    const assigned = res.body.find(
+      (lead) => lead.id === Number(assignedLead.lastInsertRowid),
+    );
+
+    const unassigned = res.body.find(
+      (lead) => lead.id === Number(unassignedLead.lastInsertRowid),
+    );
+
+    // Verify assigned lead.
+    assert.ok(assigned);
+    assert.equal(assigned.owner_name, user.name);
+    assert.equal(assigned.notes_count, 2);
+
+    // Verify unassigned lead.
+    assert.ok(unassigned);
+    assert.equal(unassigned.owner_name, null);
+    assert.equal(unassigned.notes_count, 0);
+  } finally {
+    await t.close();
+  }
+});
+
+
+test("manager sees only their own team's leads", async () => {
+  const t = await startTestServer();
+
+  try {
+    addUser(t.db, { id: 1, role: "manager", team: "sales" });
+
+    const insert = t.db.prepare(
+      "INSERT INTO leads (name, email, message, team) VALUES (?, ?, ?, ?)",
+    );
+    insert.run("Own", "own@example.com", "Hi", "sales");
+    insert.run("Other", "other@example.com", "Hi", "support");
+
+    const res = await t.request("/api/leads", { userId: 1 });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      res.body.map((lead) => lead.name),
+      ["Own"],
+    );
+  } finally {
+    await t.close();
+  }
+});
