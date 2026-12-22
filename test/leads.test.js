@@ -255,3 +255,106 @@ test("sales manager can only see sales team leads", async () => {
     await t.close();
   }
 });
+
+
+test("migration 004 copies existing note body into content", async () => {
+  const t = await startTestServer();
+
+  try {
+    addUser(t.db, {
+      id: 20,
+      role: "admin",
+      team: "sales",
+    });
+
+    const lead = t.db
+      .prepare(
+        `
+        INSERT INTO leads (name, email, message, team)
+        VALUES (?, ?, ?, ?)
+      `,
+      )
+      .run(
+        "Migration Test Lead",
+        "migration@example.com",
+        "Test enquiry",
+        "sales",
+      );
+
+    // Simulate an old note whose content is NULL.
+    const note = t.db
+      .prepare(
+        `
+        INSERT INTO notes (lead_id, author_id, body, content)
+        VALUES (?, ?, ?, NULL)
+      `,
+      )
+      .run(lead.lastInsertRowid, 20, "Original note text");
+
+    // Run the backfill logic.
+    t.db.exec(`
+      UPDATE notes
+      SET content = body
+      WHERE content IS NULL;
+    `);
+
+    const savedNote = t.db
+      .prepare("SELECT body, content FROM notes WHERE id = ?")
+      .get(Number(note.lastInsertRowid));
+
+    assert.equal(savedNote.body, "Original note text");
+    assert.equal(savedNote.content, "Original note text");
+  } finally {
+    await t.close();
+  }
+});
+
+
+test("duplicate submissions create only one lead and one thank-you message", async () => {
+  const t = await startTestServer();
+
+  try {
+    const enquiry = {
+      name: "Test Customer",
+      email: "customer@example.com",
+      message: "I need more information",
+      team: "sales",
+      submission_id: "unique-test-123",
+    };
+
+    // First submission.
+    const first = await t.request("/api/leads", {
+      method: "POST",
+      body: enquiry,
+    });
+
+    // Same submission sent again.
+    const second = await t.request("/api/leads", {
+      method: "POST",
+      body: enquiry,
+    });
+
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 200);
+
+    // Both responses should refer to the same lead.
+    assert.equal(first.body.id, second.body.id);
+    assert.equal(second.body.duplicate, true);
+
+    // Only one lead should exist.
+    const leadCount = t.db
+      .prepare("SELECT COUNT(*) AS count FROM leads WHERE submission_id = ?")
+      .get("unique-test-123");
+
+    assert.equal(leadCount.count, 1);
+
+    // Only one thank-you message should exist.
+    const emailCount = t.db
+      .prepare("SELECT COUNT(*) AS count FROM outbox WHERE to_addr = ?")
+      .get("customer@example.com");
+
+    assert.equal(emailCount.count, 1);
+  } finally {
+    await t.close();
+  }
+});

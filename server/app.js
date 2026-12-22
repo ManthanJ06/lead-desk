@@ -27,15 +27,17 @@ export function createApp({
     next();
   }
 
+  // Health check
   app.get("/api/health", (req, res) => res.json({ ok: true }));
 
+  // Get users
   app.get("/api/users", (req, res) => {
     res.json(
       db.prepare("SELECT id, name, role, team FROM users ORDER BY id").all(),
     );
   });
 
-  // Public enquiry form.
+  // POST: Create a lead and prevent duplicate submissions.
   app.post("/api/leads", async (req, res) => {
     const { name, email, phone, message, team, submission_id } = req.body ?? {};
 
@@ -47,33 +49,69 @@ export function createApp({
 
     const leadTeam = TEAMS.includes(team) ? team : "sales";
 
-    await mailer.send({
-      to: email,
-      subject: "Thanks for your enquiry",
-      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
-    });
+    const submissionId =
+      typeof submission_id === "string" && submission_id.trim()
+        ? submission_id.trim()
+        : null;
 
-    const result = db
-      .prepare(
-        `
-        INSERT INTO leads
-          (name, email, phone, message, team, submission_id)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `,
-      )
-      .run(
-        name.trim(),
-        email.trim(),
-        phone ?? null,
-        message.trim(),
-        leadTeam,
-        submission_id ?? null,
-      );
+    try {
+      const result = db
+        .prepare(
+          `
+          INSERT INTO leads
+            (name, email, phone, message, team, submission_id)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT DO NOTHING
+        `,
+        )
+        .run(
+          name.trim(),
+          email.trim(),
+          phone ?? null,
+          message.trim(),
+          leadTeam,
+          submissionId,
+        );
 
-    res.status(201).json({ id: Number(result.lastInsertRowid) });
+      // Duplicate: return existing lead without sending another email.
+      if (result.changes === 0) {
+        const existingLead = db
+          .prepare("SELECT id FROM leads WHERE submission_id = ?")
+          .get(submissionId);
+
+        if (!existingLead) {
+          return res.status(409).json({
+            error: "Submission could not be processed",
+          });
+        }
+
+        return res.status(200).json({
+          id: Number(existingLead.id),
+          duplicate: true,
+        });
+      }
+
+      // Send thank-you email only for a newly created lead.
+      await mailer.send({
+        to: email.trim(),
+        subject: "Thanks for your enquiry",
+        body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
+      });
+
+      return res.status(201).json({
+        id: Number(result.lastInsertRowid),
+        duplicate: false,
+      });
+    } catch (err) {
+      console.error("Failed to process enquiry:", err);
+
+      return res.status(500).json({
+        error: "Unable to process your enquiry",
+      });
+    }
   });
 
-  // Calculate today's lead count from the database using IST boundaries.
+  // GET: Today's lead count, calculated using IST boundaries.
   app.get("/api/stats", (req, res) => {
     const now = clock();
 
@@ -97,31 +135,33 @@ export function createApp({
     res.json({ leadsToday: result.leadsToday });
   });
 
+  // GET: List leads with owner names and notes counts.
   app.get("/api/leads", requireUser, (req, res) => {
     const scope = leadScope(req.user);
 
     const leads = db
       .prepare(
         `
-      SELECT
-        leads.*,
-        users.name AS owner_name,
-        (
-          SELECT COUNT(*)
-          FROM notes
-          WHERE notes.lead_id = leads.id
-        ) AS notes_count
-      FROM leads
-      LEFT JOIN users ON users.id = leads.owner_id
-      WHERE ${scope.where}
-      ORDER BY leads.created_at DESC
-    `,
+        SELECT
+          leads.*,
+          users.name AS owner_name,
+          (
+            SELECT COUNT(*)
+            FROM notes
+            WHERE notes.lead_id = leads.id
+          ) AS notes_count
+        FROM leads
+        LEFT JOIN users ON users.id = leads.owner_id
+        WHERE ${scope.where}
+        ORDER BY leads.created_at DESC
+      `,
       )
       .all(...scope.params);
 
     res.json(leads);
   });
 
+  // GET: One lead with its notes.
   app.get("/api/leads/:id", requireUser, (req, res) => {
     const lead = db
       .prepare("SELECT * FROM leads WHERE id = ?")
@@ -147,6 +187,7 @@ export function createApp({
     res.json({ ...lead, notes });
   });
 
+  // POST: Add a note to a lead.
   app.post("/api/leads/:id/notes", requireUser, (req, res) => {
     const text = req.body?.text?.trim();
 
@@ -174,7 +215,7 @@ export function createApp({
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 
-  // Called by the scheduler every morning at 9:00 AM IST.
+  // POST: Daily digest, called by the scheduler.
   app.post("/api/internal/digest", async (req, res) => {
     res.json(await runDigest(db, mailer, clock()));
   });
